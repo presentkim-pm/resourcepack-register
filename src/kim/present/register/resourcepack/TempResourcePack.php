@@ -96,7 +96,11 @@ class TempResourcePack implements IResourcePack{
         $this->name = $manifest->header->name;
         $this->id = $manifest->header->uuid;
         $this->version = implode(".", $manifest->header->version);
-        $this->contents = file_get_contents($zipPath);
+        $contents = file_get_contents($zipPath);
+        if($contents === false){
+            throw new ResourcePackException("Failed to read zip file: $zipPath");
+        }
+        $this->contents = $contents;
         $this->sha256 = hash("sha256", $this->contents, true);
     }
 

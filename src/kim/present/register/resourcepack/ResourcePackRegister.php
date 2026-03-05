@@ -124,7 +124,10 @@ final class ResourcePackRegister{
 
             if(str_ends_with($innerPath, ".json")){
                 try{
-                    $contents = json_encode((new CommentedJsonDecoder())->decode($contents));
+                    $encoded = json_encode((new CommentedJsonDecoder())->decode($contents));
+                    if($encoded !== false){
+                        $contents = $encoded;
+                    }
                 }catch(\RuntimeException){
                 }
             }
