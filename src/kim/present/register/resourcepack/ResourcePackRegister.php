@@ -27,7 +27,7 @@ declare(strict_types=1);
 namespace kim\present\register\resourcepack;
 
 use Ahc\Json\Comment as CommentedJsonDecoder;
-use pocketmine\plugin\Plugin;
+use pocketmine\plugin\PluginBase;
 use pocketmine\resourcepacks\ResourcePack as IResourcePack;
 use pocketmine\resourcepacks\ResourcePackException;
 use pocketmine\resourcepacks\ResourcePackManager;
@@ -69,7 +69,7 @@ final class ResourcePackRegister{
      *
      * @param bool $isTemp Whether archive to temporary dir. if false, archive to resource_packs dir
      */
-    public static function registerFromResource(Plugin $plugin, string $resourcePath, bool $isTemp = true) : void{
+    public static function registerFromResource(PluginBase $plugin, string $resourcePath, bool $isTemp = true) : void{
         self::registerFromDirectory(
             $plugin->getResourcePath($resourcePath),
             $isTemp,
@@ -92,7 +92,7 @@ final class ResourcePackRegister{
         }else{
             $output = Path::join(
                 Server::getInstance()->getResourcePackManager()->getPath(),
-                "_resourcepack-register." . ($outputName ?: md5($addonDir)) . ".zip"
+                "_resourcepack-register." . ($outputName !== "" ? $outputName : md5($addonDir)) . ".zip"
             );
             copy($tmp, $output);
             $pack = new ZippedResourcePack($output);
