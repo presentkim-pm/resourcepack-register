@@ -1,18 +1,34 @@
 {
   "name": "presentkim/resourcepack-register",
-  "description": "Provides utils for registering resourcepacks for PocketMine-MP",
+  "description": "Provides utils for registering resource packs for axolotl-pm/PocketMine-MP",
   "type": "library",
   "license": "MIT",
   "require": {
-    "pocketmine/pocketmine-mp": "^5.0.0"
+    "php": "^8.4",
+    "ext-zip": "*",
+    "adhocore/json-comment": "^1.2",
+    "netresearch/jsonmapper": "^4.0 || ^5.0 || ^6.0",
+    "pocketmine/pocketmine-mp": "^5.0",
+    "ramsey/uuid": "^4.7"
+  },
+  "require-dev": {
+    "axolotl-pm/pocketmine-mp": "^5.51",
+    "phpunit/phpunit": "^12.0"
   },
   "autoload": {
-    "psr-4": {"kim\\present\\register\\resourcepack\\": ["src/kim/present/register/resourcepack/"]}
-  },
-  "extra": {
-    "virion": {
-      "spec": "3.0",
-      "namespace-root": "kim\\present\\register\\resourcepack\\"
+    "psr-4": {
+      "kim\\present\\register\\resourcepack\\": "src/kim/present/register/resourcepack/"
     }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "kim\\present\\register\\resourcepack\\tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit"
+  },
+  "config": {
+    "sort-packages": true
   }
 }

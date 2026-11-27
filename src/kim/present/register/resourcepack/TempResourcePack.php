@@ -30,6 +30,7 @@ use Ahc\Json\Comment as CommentedJsonDecoder;
 use pocketmine\resourcepacks\json\Manifest;
 use pocketmine\resourcepacks\ResourcePack as IResourcePack;
 use pocketmine\resourcepacks\ResourcePackException;
+use Ramsey\Uuid\Uuid;
 
 use function file_exists;
 use function file_get_contents;
@@ -40,6 +41,9 @@ use function implode;
 use function strlen;
 use function substr;
 
+/**
+ * A resource pack that is read from a zip file once and kept in memory, so the file can be deleted afterwards.
+ */
 class TempResourcePack implements IResourcePack{
 
     protected string $name;
@@ -69,28 +73,31 @@ class TempResourcePack implements IResourcePack{
         }
 
         $manifestData = $archive->getFromName("manifest.json");
+        $archive->close();
         if($manifestData === false){
             throw new ResourcePackException("manifest.json not found in the resource pack");
         }
-        $archive->close();
 
         try{
             $manifest = (new CommentedJsonDecoder())->decode($manifestData);
         }catch(\RuntimeException $e){
-            throw new ResourcePackException("Failed to parse manifest.json: " . $e->getMessage(), $e->getCode(), $e);
+            throw new ResourcePackException("Failed to parse manifest.json: " . $e->getMessage(), 0, $e);
         }
         if(!($manifest instanceof \stdClass)){
             throw new ResourcePackException("manifest.json should contain a JSON object, not " . gettype($manifest));
         }
 
         try{
-            /** @var Manifest $manifest */
             $mapper = new \JsonMapper();
             $mapper->bExceptionOnMissingData = true;
             $mapper->bStrictObjectTypeChecking = true;
+            /** @var Manifest $manifest */
             $manifest = $mapper->map($manifest, new Manifest());
         }catch(\JsonMapper_Exception $e){
             throw new ResourcePackException("Invalid manifest.json contents: " . $e->getMessage(), 0, $e);
+        }
+        if(!Uuid::isValid($manifest->header->uuid)){
+            throw new ResourcePackException("Resource pack has an invalid UUID");
         }
 
         $this->name = $manifest->header->name;
@@ -114,9 +121,9 @@ class TempResourcePack implements IResourcePack{
         return $this->id;
     }
 
-    /** Returns the size of the pack on disk in bytes. */
+    /** Returns the size of the pack zip in bytes. */
     public function getPackSize() : int{
-        return strlen($this->contents) + 1;
+        return strlen($this->contents);
     }
 
     /** Returns a version number for the pack in the format major.minor.patch */
@@ -137,9 +144,6 @@ class TempResourcePack implements IResourcePack{
     /**
      * Returns a chunk of the resource pack zip as a byte-array for sending to clients.
      *
-     * Note that resource packs must **always** be in zip archive format for sending.
-     * A folder resource loader may need to perform on-the-fly compression for this purpose.
-     *
      * @param int $start  Offset to start reading the chunk from
      * @param int $length Maximum length of data to return.
      *
@@ -147,6 +151,12 @@ class TempResourcePack implements IResourcePack{
      * @throws \InvalidArgumentException if the chunk does not exist
      */
     public function getPackChunk(int $start, int $length) : string{
+        if($length < 1){
+            throw new \InvalidArgumentException("Pack length must be positive");
+        }
+        if($start < 0 || $start >= strlen($this->contents)){
+            throw new \InvalidArgumentException("Requested a resource pack chunk with invalid start offset");
+        }
         return substr($this->contents, $start, $length);
     }
 }
