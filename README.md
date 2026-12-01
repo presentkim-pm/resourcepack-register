@@ -35,6 +35,7 @@ protected function onEnable() : void{
 - **Plain folders** : keep the pack as a folder in `resources/`, it is zipped when the plugin enables
 - **Nothing left behind** : by default the zip is loaded into memory and the temporary file is deleted at once
 - **Stable hash** : the archive is reproducible, so clients do not re-download an unchanged pack after every restart
+- **No rebuild on restart** : a zip kept in `resource_packs/` is reused while the pack folder is unchanged
 - **Minified** : `.json` files (comments and trailing commas allowed) are minified, hidden files are skipped
 - **Tested** : on PHP 8.4 / 8.5 against the real `ResourcePackManager`
 
@@ -92,8 +93,10 @@ ResourcePackRegister::registerFromResource($this, "pack", false);
 // writes resource_packs/_resourcepack-register.<PluginName>.pack.zip
 ```
 
-Use this when the zip should survive in `resource_packs/`, for example to inspect it. By default the archive is built
-in the system temporary folder and loaded into memory.
+Use this when the zip should survive in `resource_packs/`, for example to inspect it, or for a large pack: the
+source files are hashed on every start, and the zip is only rebuilt when a file was added, removed or changed
+(the hash is kept in the zip comment). By default the archive is built in the system temporary folder and loaded
+into memory, so it is built again on every start.
 
 </details>
 
@@ -140,6 +143,8 @@ Registering a pack whose UUID is already registered throws `InvalidArgumentExcep
 | `registerFromResource(PluginBase $plugin, string $path, bool $isTemp = true, ?ResourcePackManager $manager = null) : ResourcePack` | Build and register the pack in the plugin's resource folder |
 | `registerFromDirectory(string $dir, bool $isTemp = true, string $outputName = "", ?ResourcePackManager $manager = null) : ResourcePack` | Build and register the pack in any directory |
 | `archiveDirectory(string $sourceDir, string $outputPath) : void`                                         | Zip a pack directory (sorted, minified json, no hidden files)     |
+| `archiveDirectoryIfChanged(string $sourceDir, string $outputPath) : bool`                                | Same, but keep `$outputPath` when it was built from the same files; `true` if it was (re)built |
+| `loadZippedPack(string $sourceDir, string $outputPath) : ZippedResourcePack`                             | Build (or reuse) the zip at a path of your choice and load it, without registering |
 | `TempResourcePack`                                                                                       | A `ResourcePack` read from a zip into memory                      |
 
 Failures while building a pack throw `ResourcePackException`.
