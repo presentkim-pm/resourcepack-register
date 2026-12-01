@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.2.0 (2026-12-02)
+
+### ✨ Features
+- `ResourcePackRegister::bind()` and `bindFromResource()` register a pack for as long as the plugin is enabled: it is
+  unregistered when the plugin is disabled, so `onDisable()` no longer has to. `required: true` also makes players
+  accept the server's packs.
+- `ExperimentFlags::enable($plugin, ...$names)` adds experiment toggles (such as `experimental_creator_cameras`) to
+  `StartGamePacket` and `ResourcePackStackPacket`, keeping the flags other plugins added.
+- `BehaviorPackRegister::register($plugin, $pack, $hasScripts)` sends behavior packs: they are listed with the resource
+  packs as add-on packs and the library answers their download requests.
+- `CdnUrlRegister::set($plugin, $packId, $version, $url)` fills in the CDN url of a listed pack, for packs registered by
+  any plugin.
+
+### ℹ️ Notes
+- Everything bound to a plugin is set up in `onEnable()` or later, and removed when the plugin is disabled. Each plugin
+  gets its own packet listeners, which only add to the packets, so plugins bundling different copies of the library
+  work together.
+
 ## 2.1.0 (2026-12-01)
 
 ### ✨ Features
