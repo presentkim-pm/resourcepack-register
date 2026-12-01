@@ -6,6 +6,7 @@ namespace kim\present\register\resourcepack\tests;
 
 use kim\present\register\resourcepack\ResourcePackRegister;
 use kim\present\register\resourcepack\TempResourcePack;
+use PHPUnit\Framework\Attributes\DataProvider;
 use pocketmine\plugin\PluginBase;
 use pocketmine\plugin\PluginDescription;
 use pocketmine\resourcepacks\ResourcePackException;
@@ -13,13 +14,19 @@ use pocketmine\resourcepacks\ZippedResourcePack;
 
 use function array_map;
 use function array_values;
+use function clearstatcache;
 use function file_exists;
+use function file_put_contents;
+use function filemtime;
 use function glob;
 use function hash;
 use function hash_file;
 use function json_decode;
+use function rename;
 use function sort;
 use function strlen;
+use function touch;
+use function unlink;
 
 final class ResourcePackRegisterTest extends ResourcePackTestCase{
 
@@ -275,5 +282,132 @@ final class ResourcePackRegisterTest extends ResourcePackTestCase{
         self::assertInstanceOf(ZippedResourcePack::class, $pack);
         self::assertSame($this->workDir . "/packs/_resourcepack-register.MyPlugin.pack.zip", $pack->getPath());
         self::assertSame([$pack], $manager->getResourceStack());
+    }
+
+    /** Marks the archive with an old modification time, so a rewrite can be told apart. */
+    private static function markOld(string $path) : int{
+        touch($path, 1_000_000_000);
+        clearstatcache();
+        return 1_000_000_000;
+    }
+
+    public function testArchiveIfChangedSkipsAnUnchangedSource() : void{
+        $source = $this->sampleSource();
+        $out = $this->workDir . "/out.zip";
+
+        self::assertTrue(ResourcePackRegister::archiveDirectoryIfChanged($source, $out));
+        $hash = hash_file("sha256", $out);
+        $old = self::markOld($out);
+
+        self::assertFalse(ResourcePackRegister::archiveDirectoryIfChanged($source, $out));
+        self::assertSame($old, filemtime($out), "the archive must not be rewritten");
+        self::assertSame($hash, hash_file("sha256", $out));
+    }
+
+    public function testArchiveIfChangedReusesTheOutputOfArchiveDirectory() : void{
+        $source = $this->sampleSource();
+        $out = $this->workDir . "/out.zip";
+        ResourcePackRegister::archiveDirectory($source, $out);
+
+        self::assertFalse(ResourcePackRegister::archiveDirectoryIfChanged($source, $out));
+    }
+
+    /** @return iterable<string, array{\Closure(string) : void}> */
+    public static function sourceChanges() : iterable{
+        yield "contents" => [static fn(string $dir) => file_put_contents("$dir/textures/items/apple.png", "OTHERPNG")];
+        yield "same size contents" => [static function(string $dir) : void{
+            $mtime = filemtime("$dir/texts/en_US.lang");
+            file_put_contents("$dir/texts/en_US.lang", "a=c\n");
+            touch("$dir/texts/en_US.lang", $mtime);
+        }];
+        yield "modification time" => [static fn(string $dir) => touch("$dir/texts/en_US.lang", 1_234_567_890)];
+        yield "added file" => [static fn(string $dir) => file_put_contents("$dir/texts/ko_KR.lang", "a=b\n")];
+        yield "removed file" => [static fn(string $dir) => unlink("$dir/texts/en_US.lang")];
+        yield "renamed file" => [static fn(string $dir) => rename("$dir/texts/en_US.lang", "$dir/texts/en_GB.lang")];
+    }
+
+    /** @param \Closure(string) : void $change */
+    #[DataProvider("sourceChanges")]
+    public function testArchiveIfChangedRebuildsAChangedSource(\Closure $change) : void{
+        $source = $this->sampleSource();
+        $out = $this->workDir . "/out.zip";
+        ResourcePackRegister::archiveDirectoryIfChanged($source, $out);
+        self::markOld($out);
+
+        $change($source);
+        clearstatcache();
+
+        self::assertTrue(ResourcePackRegister::archiveDirectoryIfChanged($source, $out));
+        $rebuilt = $this->workDir . "/rebuilt.zip";
+        ResourcePackRegister::archiveDirectory($source, $rebuilt);
+        self::assertSame(hash_file("sha256", $rebuilt), hash_file("sha256", $out), "same as a fresh build");
+    }
+
+    public function testArchiveIfChangedRebuildsAForeignFile() : void{
+        $source = $this->sampleSource();
+        $out = $this->workDir . "/out.zip";
+        foreach(["garbage that is not a zip", ""] as $contents){
+            file_put_contents($out, $contents);
+            self::assertTrue(ResourcePackRegister::archiveDirectoryIfChanged($source, $out));
+            self::assertContains("manifest.json", self::zipNames($out));
+        }
+
+        //A zip without the fingerprint comment, like one built by resourcepack-register 2.0.0
+        $zip = new \ZipArchive();
+        self::assertTrue($zip->open($out));
+        self::assertTrue($zip->setArchiveComment(""));
+        self::assertTrue($zip->close());
+        self::assertTrue(ResourcePackRegister::archiveDirectoryIfChanged($source, $out));
+    }
+
+    public function testRegisterToResourcePacksFolderReusesTheZipOnRestart() : void{
+        $source = $this->sampleSource();
+        $first = ResourcePackRegister::registerFromDirectory($source, false, "pack", $this->createManager());
+        self::assertInstanceOf(ZippedResourcePack::class, $first);
+        $old = self::markOld($first->getPath());
+
+        //a server restart: a new manager, same source
+        $second = ResourcePackRegister::registerFromDirectory($source, false, "pack", $this->createManager());
+
+        self::assertInstanceOf(ZippedResourcePack::class, $second);
+        self::assertSame($first->getPath(), $second->getPath());
+        self::assertSame($old, filemtime($second->getPath()), "the zip must be reused");
+        self::assertSame($first->getSha256(), $second->getSha256());
+    }
+
+    public function testLoadZippedPackRebuildsADamagedZipWithAMatchingFingerprint() : void{
+        $source = $this->sampleSource();
+        $out = $this->workDir . "/packs/pack.zip";
+        ResourcePackRegister::archiveDirectory($source, $out);
+        $fingerprint = (function() use ($out) : string{
+            $zip = new \ZipArchive();
+            self::assertTrue($zip->open($out));
+            $comment = $zip->getArchiveComment();
+            $zip->close();
+            return $comment;
+        })();
+
+        //Same fingerprint, but no manifest any more
+        $zip = new \ZipArchive();
+        self::assertTrue($zip->open($out));
+        self::assertTrue($zip->deleteName("manifest.json"));
+        self::assertTrue($zip->close());
+        $zip = new \ZipArchive();
+        self::assertTrue($zip->open($out));
+        self::assertSame($fingerprint, $zip->getArchiveComment());
+        $zip->close();
+
+        $pack = ResourcePackRegister::loadZippedPack($source, $out);
+        self::assertSame(self::UUID, $pack->getPackId());
+        self::assertContains("manifest.json", self::zipNames($out));
+    }
+
+    public function testNonJsonFilesAreStoredByteForByte() : void{
+        $binary = random_bytes(200000);
+        $source = $this->createSource(["manifest.json" => self::manifest(), "sounds/a.ogg" => $binary]);
+        $out = $this->workDir . "/out.zip";
+        ResourcePackRegister::archiveDirectory($source, $out);
+
+        self::assertSame($binary, self::zipRead($out, "sounds/a.ogg"));
     }
 }

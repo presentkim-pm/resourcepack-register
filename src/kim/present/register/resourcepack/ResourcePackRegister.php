@@ -40,6 +40,10 @@ use function dirname;
 use function count;
 use function explode;
 use function file_get_contents;
+use function hash_final;
+use function hash_init;
+use function hash_update;
+use function hash_update_file;
 use function is_dir;
 use function is_file;
 use function is_writable;
@@ -60,6 +64,12 @@ use const JSON_UNESCAPED_SLASHES;
 use const JSON_UNESCAPED_UNICODE;
 
 final class ResourcePackRegister{
+
+    /**
+     * Version of the archive layout (entry order, JSON minification, ...), part of the fingerprint.
+     * Bump it whenever a change makes the same source produce a different archive, so old archives are rebuilt.
+     */
+    private const ARCHIVE_FORMAT = "resourcepack-register/1";
 
     private function __construct(){}
 
@@ -155,8 +165,7 @@ final class ResourcePackRegister{
             $name = preg_replace('/[^A-Za-z0-9._-]/', "_", $outputName !== "" ? $outputName : md5($addonDir));
             $output = $manager->getPath() . "_resourcepack-register." . $name . ".zip";
             try{
-                self::archiveDirectory($addonDir, $output);
-                $pack = new ZippedResourcePack($output);
+                $pack = self::loadZippedPack($addonDir, $output);
             }catch(\Throwable $e){
                 self::removeFile($output);
                 throw $e;
@@ -168,14 +177,72 @@ final class ResourcePackRegister{
     }
 
     /**
+     * Build $sourceDir into the zip file $outputPath (reusing it when it is up to date, see archiveDirectoryIfChanged())
+     * and load it as a {@link ZippedResourcePack}.
+     *
+     * This is what {@link registerFromDirectory()} does with `$isTemp = false`, for callers that choose the path of the
+     * zip themselves. The pack is not registered. A zip left at $outputPath by a failed load is not removed.
+     *
+     * @throws ResourcePackException if the pack could not be built or loaded
+     */
+    public static function loadZippedPack(string $sourceDir, string $outputPath) : ZippedResourcePack{
+        if(!self::archiveDirectoryIfChanged($sourceDir, $outputPath)){
+            try{
+                return new ZippedResourcePack($outputPath);
+            }catch(ResourcePackException){
+                //The reused zip is damaged, build it again
+                self::archiveDirectory($sourceDir, $outputPath);
+            }
+        }
+        return new ZippedResourcePack($outputPath);
+    }
+
+    /**
      * Archive the files of $sourceDir into the zip file $outputPath.
      *
      * Entries are sorted and carry the modification time of their source file, so the same directory always
      * produces the same archive. (The client re-downloads a pack when its hash changes)
+     * The archive comment holds a fingerprint of the source files, see archiveDirectoryIfChanged().
      *
      * @throws ResourcePackException
      */
     public static function archiveDirectory(string $sourceDir, string $outputPath) : void{
+        $files = self::collectFiles($sourceDir, $outputPath);
+        self::writeArchive($files, $outputPath, self::fingerprint($files));
+    }
+
+    /**
+     * Same as archiveDirectory(), but does nothing when $outputPath is already the archive of the same source files.
+     *
+     * The source files (paths, modification times and contents) are hashed and the hash is compared with the one in
+     * the comment of the existing archive. Hashing reads the files but skips compressing and writing the archive,
+     * so restarting a server with an unchanged pack is cheap and the pack file is not touched.
+     *
+     * @return bool true if the archive was (re)built, false if the existing one was kept
+     * @throws ResourcePackException
+     */
+    public static function archiveDirectoryIfChanged(string $sourceDir, string $outputPath) : bool{
+        $files = self::collectFiles($sourceDir, $outputPath);
+        $fingerprint = self::fingerprint($files);
+        if(is_file($outputPath)){
+            $existing = new \ZipArchive();
+            if($existing->open($outputPath, \ZipArchive::RDONLY) === true){
+                $comment = $existing->getArchiveComment();
+                $existing->close();
+                if($comment === $fingerprint){
+                    return false;
+                }
+            }
+        }
+        self::writeArchive($files, $outputPath, $fingerprint);
+        return true;
+    }
+
+    /**
+     * @return array<string, \SplFileInfo> path in the archive => source file, sorted by path
+     * @throws ResourcePackException
+     */
+    private static function collectFiles(string $sourceDir, string $outputPath) : array{
         if(!is_dir($sourceDir)){
             throw new ResourcePackException("Resource pack directory $sourceDir not found");
         }
@@ -184,7 +251,6 @@ final class ResourcePackRegister{
             throw new ResourcePackException("Output directory $outputDir does not exist or is not writable");
         }
 
-        /** @var array<string, \SplFileInfo> $files */
         $files = [];
         try{
             $iterator = new \RecursiveIteratorIterator(
@@ -207,7 +273,35 @@ final class ResourcePackRegister{
             throw new ResourcePackException("Failed to read $sourceDir: " . $e->getMessage(), 0, $e);
         }
         ksort($files);
+        return $files;
+    }
 
+    /**
+     * Hash of everything that ends up in the archive: the format version, and the path, modification time and
+     * contents of each file.
+     *
+     * @param array<string, \SplFileInfo> $files
+     *
+     * @throws ResourcePackException
+     */
+    private static function fingerprint(array $files) : string{
+        $context = hash_init("sha256");
+        hash_update($context, self::ARCHIVE_FORMAT . "\0");
+        foreach($files as $innerPath => $fileInfo){
+            hash_update($context, $innerPath . "\0" . $fileInfo->getMTime() . "\0" . $fileInfo->getSize() . "\0");
+            if(!@hash_update_file($context, $fileInfo->getPathname())){
+                throw new ResourcePackException("Failed to open {$fileInfo->getPathname()} file");
+            }
+        }
+        return self::ARCHIVE_FORMAT . ":" . hash_final($context);
+    }
+
+    /**
+     * @param array<string, \SplFileInfo> $files
+     *
+     * @throws ResourcePackException
+     */
+    private static function writeArchive(array $files, string $outputPath, string $comment) : void{
         $archive = new \ZipArchive();
         $openResult = $archive->open($outputPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
         if($openResult !== true){
@@ -216,18 +310,20 @@ final class ResourcePackRegister{
 
         foreach($files as $innerPath => $fileInfo){
             $realPath = $fileInfo->getPathname();
-            $contents = file_get_contents($realPath);
-            if($contents === false){
-                $archive->unchangeAll();
-                $archive->close();
-                throw new ResourcePackException("Failed to open $realPath file");
-            }
-
             if(str_ends_with($innerPath, ".json")){
-                $contents = self::minifyJson($contents);
+                $contents = file_get_contents($realPath);
+                if($contents === false){
+                    $archive->unchangeAll();
+                    $archive->close();
+                    throw new ResourcePackException("Failed to open $realPath file");
+                }
+                $added = $archive->addFromString($innerPath, self::minifyJson($contents));
+            }else{
+                //Read when the archive is written, so large textures and sounds are not held in memory together
+                $added = $archive->addFile($realPath, $innerPath);
             }
             if(
-                !$archive->addFromString($innerPath, $contents) ||
+                !$added ||
                 !$archive->setCompressionName($innerPath, \ZipArchive::CM_DEFLATE) ||
                 !$archive->setMtimeName($innerPath, $fileInfo->getMTime())
             ){
@@ -236,8 +332,14 @@ final class ResourcePackRegister{
                 throw new ResourcePackException("Failed to add $innerPath to the archive");
             }
         }
+        if(!$archive->setArchiveComment($comment)){
+            $archive->unchangeAll();
+            $archive->close();
+            throw new ResourcePackException("Failed to set the comment of the archive $outputPath");
+        }
         //ZipArchive::close() also raises a PHP warning on failure, which the server would turn into an exception
         if(!@$archive->close()){
+            self::removeFile($outputPath);
             throw new ResourcePackException("Failed to write the archive $outputPath");
         }
     }
