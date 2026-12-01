@@ -27,6 +27,8 @@ declare(strict_types=1);
 namespace kim\present\register\resourcepack;
 
 use Ahc\Json\Comment as CommentedJsonDecoder;
+use kim\present\register\resourcepack\internal\PacketHooks;
+use pocketmine\plugin\Plugin;
 use pocketmine\plugin\PluginBase;
 use pocketmine\resourcepacks\ResourcePack as IResourcePack;
 use pocketmine\resourcepacks\ResourcePackException;
@@ -104,6 +106,77 @@ final class ResourcePackRegister{
         $manager->setResourceStack($remaining);
         $manager->setPackEncryptionKey($packId, null);
         return true;
+    }
+
+    /**
+     * Register the resource pack for as long as the plugin is enabled: it is removed when the plugin is disabled.
+     *
+     * Use it in onEnable(), so the pack is registered again when the plugin is enabled again.
+     *
+     * @param bool                     $required Whether players must accept the server's resource packs to join.
+     *                                           Turning it on is not undone when the plugin is disabled, because
+     *                                           another plugin may rely on it too.
+     * @param ResourcePackManager|null $manager  The manager to register to, null (default) for the server's one
+     *
+     * @return IResourcePack the given pack
+     * @throws \InvalidArgumentException if the pack has an invalid UUID or a pack with the same UUID is registered already
+     * @throws \LogicException if the plugin is not enabled
+     */
+    public static function bind(
+        Plugin $plugin,
+        IResourcePack $resourcePack,
+        bool $required = false,
+        ?ResourcePackManager $manager = null
+    ) : IResourcePack{
+        PacketHooks::assertEnabled($plugin);
+        $manager ??= Server::getInstance()->getResourcePackManager();
+        self::registerPack($resourcePack, $manager);
+        if($required){
+            $manager->setResourcePacksRequired(true);
+        }
+        $packId = $resourcePack->getPackId();
+        PacketHooks::onDisable($plugin, static function() use ($packId, $manager) : void{
+            self::unregisterPack($packId, $manager);
+        });
+        return $resourcePack;
+    }
+
+    /**
+     * {@link registerFromResource()} and {@link bind()} at once: builds the pack from the plugin resources and registers
+     * it until the plugin is disabled.
+     *
+     * ```php
+     * protected function onEnable() : void{
+     *     ResourcePackRegister::bindFromResource($this, "pack", required: true);
+     * }
+     * ```
+     *
+     * @param bool $required Whether players must accept the server's resource packs to join, see bind()
+     * @param bool $isTemp   Whether archive to temporary dir. if false, archive to resource_packs dir
+     *
+     * @return IResourcePack the registered pack
+     * @throws ResourcePackException if the pack could not be built
+     * @throws \InvalidArgumentException if the pack has an invalid UUID or a pack with the same UUID is registered already
+     * @throws \LogicException if the plugin is not enabled
+     */
+    public static function bindFromResource(
+        PluginBase $plugin,
+        string $resourcePath,
+        bool $required = false,
+        bool $isTemp = true,
+        ?ResourcePackManager $manager = null
+    ) : IResourcePack{
+        PacketHooks::assertEnabled($plugin);
+        $manager ??= Server::getInstance()->getResourcePackManager();
+        $pack = self::registerFromResource($plugin, $resourcePath, $isTemp, $manager);
+        if($required){
+            $manager->setResourcePacksRequired(true);
+        }
+        $packId = $pack->getPackId();
+        PacketHooks::onDisable($plugin, static function() use ($packId, $manager) : void{
+            self::unregisterPack($packId, $manager);
+        });
+        return $pack;
     }
 
     /**
