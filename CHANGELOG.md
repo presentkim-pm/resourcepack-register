@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.1.0 (2026-12-01)
+
+### ✨ Features
+- A pack built into `resource_packs/` (`$isTemp = false`) is no longer rebuilt on every server start. The source files
+  (paths, modification times and contents) are hashed, and the existing zip is kept when its hash matches. The hash is
+  stored in the zip comment, so no extra file is written. A reused zip that turns out to be damaged is rebuilt.
+- `ResourcePackRegister::archiveDirectoryIfChanged(string $sourceDir, string $outputPath) : bool` does the same for
+  any path and returns whether the archive was (re)built.
+- `ResourcePackRegister::loadZippedPack(string $sourceDir, string $outputPath) : ZippedResourcePack` builds (or reuses)
+  the zip at a path of your choice and loads it without registering it, for libraries that manage the file name
+  themselves (such as [inner-addons](https://github.com/presentkim-pm/inner-addons)).
+
+### ⚡ Performance
+- Files other than `.json` are added with `ZipArchive::addFile()`, so their contents are read while the archive is
+  written instead of all being held in memory at once.
+
+### ℹ️ Notes
+- Archives now carry the fingerprint as their zip comment, so a pack built by 2.1.0 has a different hash than the one
+  built by 2.0.0 from the same folder: clients download it once more after the update.
+
 ## 2.0.0 (2026-11-27)
 
 The Poggit virion version for the original [pmmp/PocketMine-MP](https://github.com/pmmp/PocketMine-MP) 5.x is kept on the
